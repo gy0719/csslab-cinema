@@ -1,6 +1,7 @@
 'use client'
-import {useState,useEffect,useRef} from 'react'
+import {useState,useEffect,useRef,useCallback} from 'react'
 import {calm,useFlip,TabLine,Count,Headline,sparks,hop,grow} from './motion'
+import {useBackLevels,useDialogKeys} from './dialog'
 import {apiFetch,liveSocket} from './transport'
 import {Feedback,type Reaction,type Reply} from './feedback'
 import {translateToZhTw,hasChinese} from './translation'
@@ -9,6 +10,15 @@ type FilmData={author:number,watchTime?:string,original?:string,director?:string
  type User={id:number,name:string,active:number,legacy?:number,account?:string|null,avatar?:string|null,hasCustomAvatar?:boolean}
 type Review={id?:number,reactions?:Reaction[],replies?:Reply[],film:number,member:number|null,name:string,score:number|null,body:string,anonymous?:number,avatar?:string|null}
 type Data={version?:{meta:number,votes:number},unchanged?:boolean,discordEnabled?:boolean,googleOnly?:boolean,linked?:boolean,channels?:{id:string,name:string}[],discordError?:string,reviews:Review[],me?:User,films:FilmData[],votes:{film:number,uid:number,name:string,member:number,avatar?:string|null}[],round:{id:number,status:string,ended?:string,showtime?:string,screening?:string,parent?:number,deadline?:string|null,winner:number},users:User[]}
+// Picks that were not sent yet survive a reload of this tab.
+type Draft={member:number,round:number,ids:number[]}
+const draftKey='csslab-draft'
+function readDraft():Draft|null{
+ try{const d=JSON.parse(sessionStorage.getItem(draftKey)||'null');return d&&Array.isArray(d.ids)?d:null}catch{return null}
+}
+function saveDraft(d:Draft|null){
+ try{if(d)sessionStorage.setItem(draftKey,JSON.stringify(d));else sessionStorage.removeItem(draftKey)}catch{}
+}
 const blank={reviews:[],films:[],votes:[],round:{id:0,status:'',winner:0},users:[]}
 function taipei(value?:string|null){
  return value?new Date(Date.parse(value)+28800000).toISOString().slice(0,16):''
@@ -145,11 +155,12 @@ const [data,D]=useState<Data>(blank),[history,H]=useState(false),[modal,M]=useSt
 const {me,round,films,votes,users}=data,admin=me?.id===1,tie=!!round.parent&&round.status==='open',open=round.status==='open',closed=round.status==='closed',winner=films.find(f=>f.id===round.winner),people=(id:number)=>votes.filter(v=>v.film===id),mine=(id:number)=>people(id).some(v=>v.member===me?.id)
  const pending=round.status==='tie',single=extra||!!round.parent&&(open||closed||pending)
 const pool=films.filter(f=>!f.watched).sort((a,b)=>people(b.id).length-people(a.id).length),shown=history?films.filter(f=>f.watched):extra&&!open&&!closed&&!pending?[]:(single||pending)?pool.filter(f=>f.eligible):pool
-const [draft,setDraft]=useState<{round:number,ids:number[]}|null>(null)
+const [draft,setDraft]=useState(readDraft)
+useEffect(()=>saveDraft(draft),[draft])
 const [sortBy,SetSortBy]=useState<"votes"|"mine">("votes")
 const ordered=history||sortBy==="votes"?shown:[...shown].sort((a,b)=>Number(mine(b.id))-Number(mine(a.id)))
 const saved=shown.filter(f=>mine(f.id)).map(f=>f.id)
-const ids=open&&draft?.round===round.id?draft.ids.filter(id=>shown.some(f=>f.id===id)):saved
+const ids=open&&draft?.round===round.id&&draft.member===me?.id?draft.ids.filter(id=>shown.some(f=>f.id===id)):saved
 const dirty=ids.length!==saved.length||ids.some(id=>!saved.includes(id))
 const when=round.screening?dateLabel(round.screening)+' '+(round.showtime||'時間待定'):'日期待定'
 const top=pool.filter(f=>people(f.id).length&&people(f.id).length===people(pool[0].id).length)
@@ -202,6 +213,14 @@ function show(m='',f:Partial<FilmData>={}){
  if(m||!modal||calm())return swap()
  Leave(true);closer.current=setTimeout(swap,180)
 }
+// A film opened from a member page is one level deeper, so Back returns to that member first.
+useBackLevels(modal?back?2:1:0,level=>{
+ if(busy)return false
+ if(level===1){Who(back);show('成員資料')}else show()
+ return true
+})
+const dialog=useDialogKeys(modal&&modal+who+'-'+(film.id||''),()=>{if(!busy&&!leaving)show()})
+const mount=useCallback((el:HTMLDivElement|null)=>{dialog.current=el;grow(el)},[])
 const isSpecial=extra
 const seen=useRef<(Data|undefined)[]>([]),[way,Way]=useState(0)
 async function act(action:string,extra:object={}){
@@ -273,9 +292,9 @@ function tab(special:boolean,archive=false,members=false){
  D(old=>last&&last.me?.id===old.me?.id?last:{...blank,me:old.me,googleOnly:old.googleOnly,users:old.users,films:old.films});Extra(special)}
 }
 const duel=!club&&!history&&(extra||tie||pending)
-return <><header><nav><strong><Clapperboard/>CSSLAB電影會</strong><div className="tabs"><button className={!history&&!extra&&!club?'active':''} onClick={()=>tab(false)}><Ticket/>電影投票</button><button className={extra?'active':''} onClick={()=>tab(true)}>限定對決</button><button className={history?'active':''} onClick={()=>tab(false,true)}><Popcorn/>已看片單</button>{me&&<button className={club?'active':''} onClick={()=>tab(false,false,true)}><UsersRound/>成員</button>}<TabLine at={view}/></div>
+return <><header inert={!!modal}><nav><strong><Clapperboard/>CSSLAB電影會</strong><div className="tabs"><button className={!history&&!extra&&!club?'active':''} onClick={()=>tab(false)}><Ticket/>電影投票</button><button className={extra?'active':''} onClick={()=>tab(true)}>限定對決</button><button className={history?'active':''} onClick={()=>tab(false,true)}><Popcorn/>已看片單</button>{me&&<button className={club?'active':''} onClick={()=>tab(false,false,true)}><UsersRound/>成員</button>}<TabLine at={view}/></div>
 <button className="user" onClick={()=>me?show('我的帳號'):document.querySelector('.login')?.scrollIntoView({behavior:'smooth',block:'center'})}>{me?<Avatar hash={me.avatar} name={me.name} size={22}/>:<UserRound/>}{me?.name||'登入'}</button></nav></header>
- <main className={duel?'duel-page':''}>{duel&&<div className="duel-atmosphere" aria-hidden="true">{Array.from({length:40},(_,i)=><i key={i} style={{'--x':(i%2?84+(i*7)%16:(i*7)%16)+'%','--delay':(-i*.73)+'s','--duration':(3.8+(i%7)*.51)+'s','--sz':(1.5+i%4)+'px','--drift':(i%2?-1:1)*(24+(i%5)*11)+'px'} as React.CSSProperties}/>)}</div>}<section className={duel?'duel-hero':''}><div className="scene" aria-hidden="true"/>{duel&&<div className="embers" aria-hidden="true">{Array.from({length:18},(_,i)=><i key={i} style={{'--x':(i%2?90+(i*7)%10:(i*7)%10)+'%','--delay':(-i*.71)+'s','--duration':(3+(i%5)*.8)+'s','--sz':(2+i%4)+'px'} as React.CSSProperties}/>)}</div>}<div className="intro" key={view} style={{'--way':way} as React.CSSProperties}><small>{club?'CSSLAB MEMBERS':history?'SCREENING ARCHIVE':'CSSLAB CINEMA'}</small>
+ <main inert={!!modal} className={duel?'duel-page':''}>{duel&&<div className="duel-atmosphere" aria-hidden="true">{Array.from({length:40},(_,i)=><i key={i} style={{'--x':(i%2?84+(i*7)%16:(i*7)%16)+'%','--delay':(-i*.73)+'s','--duration':(3.8+(i%7)*.51)+'s','--sz':(1.5+i%4)+'px','--drift':(i%2?-1:1)*(24+(i%5)*11)+'px'} as React.CSSProperties}/>)}</div>}<section className={duel?'duel-hero':''}><div className="scene" aria-hidden="true"/>{duel&&<div className="embers" aria-hidden="true">{Array.from({length:18},(_,i)=><i key={i} style={{'--x':(i%2?90+(i*7)%10:(i*7)%10)+'%','--delay':(-i*.71)+'s','--duration':(3+(i%5)*.8)+'s','--sz':(2+i%4)+'px'} as React.CSSProperties}/>)}</div>}<div className="intro" key={view} style={{'--way':way} as React.CSSProperties}><small>{club?'CSSLAB MEMBERS':history?'SCREENING ARCHIVE':'CSSLAB CINEMA'}</small>
 <Headline text={club?'放映室成員':history?'放映回顧':closed?'票選結果':pending?'平票待裁決':tie?'平票對決':extra?'限定對決':'這週看什麼？'}/>
 {!history&&!club&&(open||closed)&&round.screening&&<p className="screenDate">預定觀影　{when}（台灣時間）</p>}
 {!history&&!club&&(open||closed)&&<p>{closed?'《'+winner?.title+'》 · '+people(round.winner).length+' 票':(single?'每人限選一部':'可選多部')+'，按「送出投票」才計票。'}</p>}
@@ -302,7 +321,7 @@ return <><header><nav><strong><Clapperboard/>CSSLAB電影會</strong><div classN
  const canVote=!history&&open&&(!tie||!!f.eligible)
  const chosen=!history&&ids.includes(f.id)
  return <div key={f.id} data-id={f.id} className={'tile '+(chosen?'chosen':'')}>
- <button className="cover" aria-label={(canVote?chosen?'取消選取':'選取':'查看詳情')+'：'+f.title} aria-pressed={canVote?chosen:undefined} disabled={canVote&&busy} onClick={e=>{if(!canVote)return show('電影詳情',f);hop(e.currentTarget,!chosen);setDraft({round:round.id,ids:chosen?ids.filter(i=>i!==f.id):single?[f.id]:[...ids,f.id]})}}>
+ <button className="cover" aria-label={(canVote?chosen?'取消選取':'選取':'查看詳情')+'：'+f.title} aria-pressed={canVote?chosen:undefined} disabled={canVote&&busy} onClick={e=>{if(!canVote)return show('電影詳情',f);hop(e.currentTarget,!chosen);setDraft({member:me!.id,round:round.id,ids:chosen?ids.filter(i=>i!==f.id):single?[f.id]:[...ids,f.id]})}}>
  <Film/>{f.poster?<img ref={ready} onLoad={e=>{e.currentTarget.dataset.ready='1'}} loading="lazy" alt="" src={f.poster.replace('/poster/small/','/poster/medium/').replace('100x100bb','400x400bb')} onError={e=>{if(!e.currentTarget.dataset.retry){e.currentTarget.dataset.retry='1';e.currentTarget.src=f.poster}else e.currentTarget.hidden=true}}/>:null}
  <i aria-hidden="true">✓</i></button>
  <button className="caption" onClick={()=>show('電影詳情',f)} aria-label={'查看詳情：'+f.title}><strong>{f.title}</strong>{!history&&(open||closed||pending)&&<Count n={people(f.id).length}/>}</button>
@@ -310,7 +329,7 @@ return <><header><nav><strong><Clapperboard/>CSSLAB電影會</strong><div classN
  {history&&<time>{dateLabel(f.watched)} {f.watchTime}</time>}</div>})}</div>}</>}
 {me&&!modal&&(!open||history)&&error&&<p role="alert">{error}</p>}
 </main>
-{modal&&<div className={'shade '+(leaving?'leaving':'')} inert={leaving} onClick={e=>{if(e.target===e.currentTarget&&!busy)show()}}><div key={modal} ref={grow} className={'dialog '+(modal==='電影詳情'?'wide':modal==='成員資料'?'wide member':'')} role="dialog" aria-modal="true"><div className="bar"><h2>{modal}</h2><button aria-label="關閉" disabled={busy} onClick={()=>show()}><X/></button></div>
+{modal&&<div className={'shade '+(leaving?'leaving':'')} inert={leaving} onClick={e=>{if(e.target===e.currentTarget&&!busy)show()}}><div key={modal} ref={mount} tabIndex={-1} className={'dialog '+(modal==='電影詳情'?'wide':modal==='成員資料'?'wide member':'')} role="dialog" aria-modal="true" aria-label={modal}><div className="bar"><h2>{modal}</h2><button aria-label="關閉" disabled={busy} onClick={()=>show()}><X/></button></div>
 {modal==='成員資料'&&<MemberPage key={who} id={who} films={films} section={section} onSection={Section} onFilm={openFilm}/>}
 {modal==='電影詳情'&&!!back&&<button className="back" onClick={()=>{Who(back);show('成員資料')}}><ArrowLeft size={16}/>回到成員資料</button>}
 {modal==='投票者名單'&&<div style={{maxHeight:'55vh',overflowY:'auto'}}><h3>{film.title} · {people(Number(film.id)).length} 票</h3>{people(Number(film.id)).map((v,i)=><div key={i} style={{display:'flex',alignItems:'center',gap:12,padding:'10px 0',borderBottom:'1px solid rgba(255,255,255,.09)'}}><Avatar hash={v.avatar} name={v.name} size={36}/><button className="name-link" onClick={()=>openMember(v.uid)}>{v.name||'投票者'}</button></div>)}</div>}
